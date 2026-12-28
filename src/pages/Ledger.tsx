@@ -208,14 +208,17 @@ export default function Ledger() {
     let siq = supabase.from("sale_items").select("qty,unit_price,subtotal,sales!inner(created_at,discount,total,id),products(cost)");
     if (currentShop) siq = siq.eq("shop_id", currentShop.id);
 
-    // Purchase cost (live): purchase_items joined with products(cost) — uses CURRENT product cost
-    let piq = supabase.from("purchase_items").select("qty,created_at,purchases!inner(created_at),products(cost)");
+    // purchase_items has no products foreign key; resolve current costs by product_id.
+    let piq = supabase.from("purchase_items").select("product_id,qty,created_at,purchases!inner(created_at)");
     if (currentShop) piq = piq.eq("shop_id", currentShop.id);
 
-    const results = await Promise.all([q, sq, pq, eq_, ipq, siq, piq]);
-    const [{ data, error }, { data: sd }, { data: pd }, { data: ed }, { data: ipd }, { data: sid }, { data: pid }] = results as any[];
+    let productCostQuery = supabase.from("products").select("id,cost");
+    if (currentShop) productCostQuery = productCostQuery.eq("shop_id", currentShop.id);
+
+    const results = await Promise.all([q, sq, pq, eq_, ipq, siq, piq, productCostQuery]);
+    const [{ data, error }, { data: sd }, { data: pd }, { data: ed }, { data: ipd }, { data: sid }, { data: pid }, { data: productCosts }] = results as any[];
     if (error) toast.error(error.message);
-    const qLabels = ["ক্যাশবুক", "বিক্রয়", "ক্রয়", "খরচ", "কিস্তি আদায়", "বিক্রয় আইটেম", "ক্রয় আইটেম"];
+    const qLabels = ["ক্যাশবুক", "বিক্রয়", "ক্রয়", "খরচ", "কিস্তি আদায়", "বিক্রয় আইটেম", "ক্রয় আইটেম", "পণ্যের ক্রয়মূল্য"];
     (results as any[]).forEach((r, i) => {
       if (i > 0 && r?.error) {
         console.error(`Ledger load failed: ${qLabels[i]}`, r.error);
@@ -396,10 +399,13 @@ export default function Ledger() {
     setProfitAgg(Array.from(profitByDate.entries()).map(([date, profit]) => ({ date, profit })));
 
     // Aggregate live purchase cost (qty × current product.cost) by date
+    const costByProduct = new Map<string, number>(
+      (productCosts ?? []).map((product: any) => [product.id, Number(product.cost || 0)]),
+    );
     const pcByDate = new Map<string, number>();
     (pid ?? []).forEach((row: any) => {
       const date = String(row.purchases?.created_at ?? row.created_at).slice(0, 10);
-      const amt = Number(row.qty || 0) * Number(row.products?.cost || 0);
+      const amt = Number(row.qty || 0) * (costByProduct.get(row.product_id) ?? 0);
       pcByDate.set(date, (pcByDate.get(date) ?? 0) + amt);
     });
     setPurchaseCostAgg(Array.from(pcByDate.entries()).map(([date, total]) => ({ date, total })));
